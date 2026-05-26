@@ -817,3 +817,67 @@ static int GetPid(
 {
 	return ((data[0] & 0x1F) << 8) + data[1];
 }
+
+/**
+ * 現在の splitter->pids[] ビットマップから「通す PID」一覧を抽出する。
+ * ARIB の必須 PSI PID も union しておくので、ハードウェア pass-list
+ * フィルタにそのまま渡せる。
+ *
+ * Returns: number of PIDs written to out[] on success (0..cap),
+ *          -1 if the actual count would exceed cap.
+ */
+int split_collect_pids(splitter *sp, uint16_t *out, int cap)
+{
+	/* ARIB STD-B10 / B21 で常時必要となる PSI PID */
+	static const uint16_t psi_pids[] = {
+		0x0000, /* PAT */
+		0x0001, /* CAT */
+		0x0010, /* NIT */
+		0x0011, /* SDT / BAT */
+		0x0012, /* EIT */
+		0x0014, /* TDT / TOT */
+		0x0029, /* CDT (ARIB) */
+	};
+	const int psi_pids_n = (int)(sizeof(psi_pids) / sizeof(psi_pids[0]));
+
+	int count = 0;
+	int pid;
+	int i;
+
+	if (sp == NULL || out == NULL || cap <= 0) {
+		return -1;
+	}
+
+	/* essential PSI first so they're always present even before the
+	 * splitter has seen its first PAT */
+	for (i = 0; i < psi_pids_n; i++) {
+		if (count >= cap) {
+			return -1;
+		}
+		out[count++] = psi_pids[i];
+	}
+
+	/* anything else the splitter currently keeps */
+	for (pid = 0; pid < MAX_PID; pid++) {
+		int j;
+		int dup = 0;
+		if (!sp->pids[pid]) {
+			continue;
+		}
+		for (j = 0; j < psi_pids_n; j++) {
+			if (psi_pids[j] == pid) {
+				dup = 1;
+				break;
+			}
+		}
+		if (dup) {
+			continue;
+		}
+		if (count >= cap) {
+			return -1;
+		}
+		out[count++] = (uint16_t)pid;
+	}
+
+	return count;
+}

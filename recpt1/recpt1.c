@@ -276,6 +276,88 @@ dequeue(QUEUE_T *p_queue)
     return buffer;
 }
 
+/* Push the splitter's current keep-PID set down to the chardev as a
+ * hardware pass-list filter (px4_drv SET_PID_FILTER ioctl). If the
+ * driver doesn't implement the ioctl (-ENOSYS) we warn once and fall
+ * back to software-only filtering (the tssplitter `split_ts` path,
+ * which always runs regardless of the hardware filter state). If the
+ * PID count exceeds the hardware limit, we disable any active
+ * pass-list filter and rely on the software splitter alone. */
+static void
+apply_hw_pid_filter(thread_data *tdata, splitter *sp)
+{
+    /* hw_state: 0 = unknown, 1 = active (hardware filtering), 2 = sw-only */
+    static int hw_state = 0;
+    struct pt1_pid_filter f;
+    uint16_t pids[PTX_PID_FILTER_MAX_PIDS];
+    int n;
+    int i;
+
+    if (!sp || tdata->tfd < 0) {
+        return;
+    }
+
+    n = split_collect_pids(sp, pids, PTX_PID_FILTER_MAX_PIDS);
+    memset(&f, 0, sizeof(f));
+
+    if (n < 0) {
+        /* Too many PIDs — disable any hardware pass-list so packets
+         * keep flowing; software splitter still drops what's unwanted. */
+        if (hw_state != 2) {
+            fprintf(stderr,
+                    "recpt1: pid-filter overflow (>%d PIDs), disabling "
+                    "hardware filter — software splitter only\n",
+                    PTX_PID_FILTER_MAX_PIDS);
+            hw_state = 2;
+        }
+        f.pass = 0;
+        f.num = 0;
+    } else {
+        f.pass = 1;
+        f.num = (uint8_t)n;
+        for (i = 0; i < n; i++) {
+            f.pid[i] = pids[i];
+        }
+    }
+
+    if (ioctl(tdata->tfd, SET_PID_FILTER, &f) < 0) {
+        if (errno == ENOTTY || errno == ENOSYS || errno == EINVAL) {
+            if (hw_state != 2) {
+                fprintf(stderr,
+                        "recpt1: SET_PID_FILTER ioctl not supported by "
+                        "driver (errno=%d). USB will carry the full "
+                        "mux; software splitter still trims the output.\n",
+                        errno);
+                hw_state = 2;
+            }
+        } else {
+            fprintf(stderr,
+                    "recpt1: SET_PID_FILTER failed: %s\n", strerror(errno));
+        }
+        return;
+    }
+
+    if (n < 0) {
+        /* Already announced overflow above. */
+        return;
+    }
+
+    /* Successful ioctl with a pass-list. Always log the resulting
+     * PID set so the user can see exactly what the hardware will
+     * carry over USB. */
+    fprintf(stderr, "recpt1: hardware pid-filter applied (pass=1 num=%d) [", n);
+    for (i = 0; i < n; i++) {
+        fprintf(stderr, "%s0x%04X", i ? "," : "", pids[i]);
+    }
+    fprintf(stderr, "]\n");
+    if (hw_state != 1) {
+        fprintf(stderr,
+                "recpt1: hardware filter active — USB bandwidth should "
+                "track the listed PIDs only.\n");
+        hw_state = 1;
+    }
+}
+
 /* this function will be reader thread */
 void *
 reader_func(void *p)
@@ -371,6 +453,12 @@ reader_func(void *p)
                         }
                         break;
                     }
+                    /* SUCCESS したタイミングで、splitter が保持する PID 集合
+                     * をハードウェアフィルタ(px4_drv の SET_PID_FILTER) に
+                     * 流し込む。これにより USB 帯域が必要分まで縮む。
+                     * 古いドライバ等で未対応(-ENOSYS)なら警告だけ出して
+                     * ソフトウェア分離だけで動作継続する。 */
+                    apply_hw_pid_filter(tdata, splitter);
                 }
 
                 /* 分離対象以外をふるい落とす */

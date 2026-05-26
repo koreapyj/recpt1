@@ -74,4 +74,15 @@ int split_select(splitter *sp, ARIB_STD_B25_BUFFER *sbuf);
 void split_shutdown(splitter *sp);
 int split_ts(splitter *splitter, ARIB_STD_B25_BUFFER *sbuf, splitbuf_t *dbuf);
 
+/* Collect up to `cap` PIDs the splitter currently wants to keep (sp->pids[]
+ * bitmap, set by split_select() after PAT/PMT parsing). Essential ARIB PSI
+ * PIDs (PAT, NIT, SDT/BAT, EIT, TDT/TOT, CDT) are also unioned in so the
+ * caller can program a hardware pass-list filter without losing PSI.
+ *
+ * Returns the number of PIDs written to out[] (0..cap). When the actual
+ * pid count exceeds cap, returns -1 (caller should disable any hardware
+ * pass-list — software splitter still drops unwanted PIDs).
+ */
+int split_collect_pids(splitter *sp, uint16_t *out, int cap);
+
 #endif
